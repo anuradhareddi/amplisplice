@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AmpliSplice</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&family=IBM+Plex+Sans:wght@400;600&display=swap">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<header class="hero">
+  <h1>AmpliSplice <small id="ver"></small></h1>
+  <p class="lead">Identify splice products in ONT-sequenced RT-PCR amplicons and report the proportion of reads
+    supporting each product, providing a sequence-resolved view of what appears on a gel.</p>
+  <div class="howto">
+    <b>How to use</b>
+    <ol>
+      <li>Add your FASTQ files (one per sample, or a ZIP with one folder per sample), choose the reference and enter the two primers.</li>
+      <li>Click <b>Run</b>. The plot and the results ZIP appear when it finishes.</li>
+      <li>Use <b>Pull reads</b> and <b>Allele usage</b> on the same results, now or later by loading the results ZIP.</li>
+    </ol>
+  </div>
+</header>
+
+<nav class="tabs">
+  <button class="tab active" data-tab="run">Run</button>
+  <button class="tab" data-tab="refilter">Re-filter</button>
+  <button class="tab" data-tab="pull">Pull reads</button>
+  <button class="tab" data-tab="allele">Allele usage</button>
+</nav>
+
+<section class="card tabpage" id="tab-run">
+  <div class="cols">
+    <div class="col">
+      <h3>Sequencing files</h3>
+      <div id="fqDrop" class="drop">Drop FASTQ files (.fastq, .fq, .gz) or a ZIP here
+        <br><input type="file" id="fqFiles" multiple accept=".fastq,.fq,.gz,.zip"></div>
+      <div id="fqList" class="muted"></div>
+
+      <h3>Reference</h3>
+      <div class="row">
+        <label><input type="radio" name="refmode" value="gene" checked> Gene (from Ensembl, GRCh38)</label>
+        <label><input type="radio" name="refmode" value="custom"> Custom reference</label>
+      </div>
+      <div id="refGene" class="row">
+        <label>Ensembl gene ID or symbol <input id="geneId" placeholder="ENSG00000072501 or SMC1A" size="28"></label>
+      </div>
+      <div id="refCustom" class="row hidden">
+        <label>FASTA <input type="file" id="customFasta" accept=".fa,.fasta,.fna,.txt"></label>
+        <label>GTF or BED <input type="file" id="customAnn" accept=".gtf,.bed,.txt"></label>
+      </div>
+
+      <h3>Primers (5'&rarr;3')</h3>
+      <div class="row">
+        <label>Forward <input id="fwd" size="30" spellcheck="false"></label>
+        <label>Reverse <input id="rev" size="30" spellcheck="false"></label>
+      </div>
+
+      <details><summary>Settings</summary>
+        <div class="grid">
+          <label>Reference transcript for exon numbers <input id="transcriptId" placeholder="blank = MANE / canonical"></label>
+          <label>Sample order <input id="sampleOrder" placeholder="e.g. UT, ASO_10nM, ASO_100nM"></label>
+          <label>Minimum mean read quality (Q) <input id="minQ" type="number" value="10" min="0" step="1"></label>
+          <label>Primer error rate <input id="primerErr" type="number" value="0.15" min="0" max="0.5" step="0.01"></label>
+          <label>Largest soft clip kept (bp) <input id="maxClip" type="number" value="30" min="0"></label>
+          <label>Splice-site tolerance (bp) <input id="spliceTol" type="number" value="3" min="0"></label>
+          <label>Minimum reads per structure <input id="minReads" type="number" value="10" min="0"></label>
+          <label>Minimum % of the sample's reads (0 = off) <input id="minPct" type="number" value="0" min="0" step="0.1"></label>
+          <label>&hellip; in at least N samples <input id="minSamples" type="number" value="1" min="1"></label>
+          <label class="check"><input type="checkbox" id="trim"> Remove primer sequences from reads</label>
+        </div>
+      </details>
+      <button id="runBtn" class="primary big">Run</button>
+    </div>
+    <div class="col">
+      <div id="runStatus" class="status muted">Ready.</div>
+      <progress id="runProg" class="hidden" max="1" value="0"></progress>
+      <div id="runPlot"></div>
+      <div id="runDl" class="dl"></div>
+      <p id="runNext" class="muted hidden">Next: open <a href="#" data-goto="pull">Pull reads</a> or
+        <a href="#" data-goto="allele">Allele usage</a>; the results are already loaded there.</p>
+      <details><summary>Log</summary><pre id="runLog"></pre></details>
+    </div>
+  </div>
+</section>
+
+<section class="card hidden" id="resultsCard">
+  <div id="drop" class="drop">
+    Drop an AmpliSplice results ZIP here
+    <br><input type="file" id="files" multiple accept=".zip,.bam,.tsv">
+  </div>
+  <div id="loaded" class="muted">Nothing loaded yet.</div>
+</section>
+
+<section class="card tabpage hidden" id="tab-refilter">
+  <h2>Change the thresholds</h2>
+  <p class="muted">Re-applies the thresholds to the loaded results without aligning again.</p>
+  <div class="grid">
+    <label>Minimum reads per structure <input id="rfMinReads" type="number" value="10" min="0"></label>
+    <label>Minimum % of the sample's reads (0 = off) <input id="rfMinPct" type="number" value="0" min="0" step="0.1"></label>
+    <label>&hellip; in at least N samples <input id="rfMinSamples" type="number" value="1" min="1"></label>
+    <label>Sample order <input id="rfOrder" placeholder="blank = keep"></label>
+  </div>
+  <button id="rfBtn" class="primary">Re-filter</button>
+  <div id="rfStatus" class="status muted"></div>
+  <div id="rfPlot"></div>
+  <div id="rfDl" class="dl"></div>
+</section>
+
+<section class="card tabpage hidden" id="tab-pull">
+  <h2>Choose isoforms</h2>
+  <div id="scanOut" class="muted">Run an analysis or load a results ZIP to see the exon structures in your reads.</div>
+  <h3>Isoforms to pull</h3>
+  <p class="muted">Click <b>Add</b> above, or type one per line, e.g. <code>1-2-4-5-6</code>.
+     You can give a name: <code>Skip3: 1-2-4-5-6</code>.</p>
+  <textarea id="isoforms" rows="5" placeholder="Full: 1-2-3-4-5-6&#10;Skip3: 1-2-4-5-6"></textarea>
+  <details><summary>More options</summary>
+    <div class="row">
+      <label>Exon versions
+        <select id="mode"><option value="full">exact labels only</option><option value="any">any version of a plain exon number</option></select></label>
+      <label><input type="checkbox" id="shifted"> accept reads with shifted ends (*)</label>
+    </div>
+    <p class="muted"><code>1..6</code> means exons 1 to 6.</p>
+  </details>
+  <h3>Optional: split by allele</h3>
+  <div class="row">
+    <label>Variant <input id="pullVariant" placeholder="chr22:38112211:G/A  or  chr22:38112211-38112212:CA/DEL" size="44"></label>
+    <label>Keep only alleles <input id="keepAlleles" placeholder="e.g. A,G (blank = all)" size="16"></label>
+  </div>
+  <button id="pull" class="primary">Pull reads</button>
+  <div id="pullOut"></div>
+</section>
+
+<section class="card tabpage hidden" id="tab-allele">
+  <h2>Allele usage at one position</h2>
+  <p class="muted">Percentage of reads carrying each allele, per sample, over the reads that cover the position.
+     Reads that do not cover it are counted in the table but left out of the percentages. No statistics are run.</p>
+  <div class="row">
+    <label>Variant <input id="alleleVariant" placeholder="chr22:38112211:G/A  or  chr22:38112211-38112212:CA/DEL" size="44"></label>
+    <label>Reads <select id="alleleReads"><option value="">all reads</option></select></label>
+  </div>
+  <details><summary>Settings</summary>
+    <div class="row">
+      <label>Minimum base quality (SNPs) <input id="minBq" type="number" value="0" min="0" max="60"></label>
+      <label>Indel position window (bp) <input id="window" type="number" value="5" min="0"></label>
+      <label>Indel length tolerance (bp) <input id="lenTol" type="number" value="1" min="0"></label>
+    </div>
+  </details>
+  <button id="allele" class="primary">Count alleles</button>
+  <div id="alleleOut"></div>
+</section>
+
+<footer class="muted">AmpliSplice. Alignment: minimap2 2.31 (WebAssembly build). Allele calls: SNP = read base at the
+  position (a deletion there is called DEL); DEL = a deletion within the window and length tolerance; INS = an insertion
+  within the window.</footer>
+<script type="module" src="app.js"></script>
+<script type="module" src="run.js"></script>
+</body>
+</html>
