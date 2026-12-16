@@ -1,5 +1,5 @@
 import { writeZip } from "./core.js";
-import { loadFiles, hooks } from "./app.js";
+import { loadFiles, hooks, resetExplorer } from "./app.js";
 import { DEFAULTS } from "./mapcore.js";
 import { collectSamples, customReference, runMap, refilterFiles } from "./pipeline.js";
 import { ensemblReference } from "./ensembl.js";
@@ -10,6 +10,10 @@ const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 let fqFiles = [];
 let current = null;
 let busy = false;
+let stopRequested = false;
+let activePool = null;
+const STOPPED = "Stopped by user";
+const checkStop = () => { if (stopRequested) throw new Error(STOPPED); };
 
 function download(blob, name) {
   const a = document.createElement("a");
@@ -41,10 +45,21 @@ class Pool {
   constructor(n, log) {
     this.workers = Array.from({ length: n }, () => ({ w: new Worker("worker.js", { type: "module" }), chain: Promise.resolve() }));
     this.owner = new Map(); this.next = 0; this.seq = 0; this.log = log;
+    this.pending = new Set(); this.stopped = false;
+  }
+  stop() {
+    this.stopped = true;
+    for (const W of this.workers) W.w.terminate();
+    for (const bad of this.pending) bad(new Error(STOPPED));
+    this.pending.clear();
   }
   call(slot, msg, transfer = []) {
     const W = this.workers[slot];
-    const p = W.chain.then(() => new Promise((ok, bad) => {
+    const p = W.chain.then(() => new Promise((ok0, bad0) => {
+      if (this.stopped) { bad0(new Error(STOPPED)); return; }
+      const done = () => this.pending.delete(bad0);
+      const ok = (v) => { done(); ok0(v); }, bad = (e) => { done(); bad0(e); };
+      this.pending.add(bad0);
       const id = ++this.seq;
       const h = (e) => {
         if (e.data.id !== id) return;
@@ -116,7 +131,8 @@ $("runBtn").onclick = async () => {
   pre.textContent = ""; $("runPlot").innerHTML = ""; $("runDl").innerHTML = ""; $("runNext").classList.add("hidden");
   const st = settings();
   let pool = null;
-  busy = true; $("runBtn").disabled = true;
+  busy = true; stopRequested = false;
+  $("runBtn").disabled = true; $("clearBtn").disabled = true; $("stopBtn").disabled = false;
   const t0 = Date.now();
   let lastMsg = "";
   const setStatus = (m) => { lastMsg = m; status.className = "status"; status.innerHTML = `<b>Working:</b> ${esc(m)} <span class="muted">(${Math.round((Date.now() - t0) / 1000)} s)</span>`; };
@@ -126,6 +142,7 @@ $("runBtn").onclick = async () => {
     if (/[^ACGTRYSWKMBDHVN]/.test(st.fwd_primer + st.rev_primer)) throw new Error("Primers may only contain DNA letters (A, C, G, T and IUPAC codes).");
     setStatus("reading files");
     const samples = await collectSamples(fqFiles);
+    checkStop();
     if (!samples.size) throw new Error("No FASTQ files found (.fastq/.fq, optionally .gz, or a ZIP of them).");
     let ref;
     if (st.ref_mode === "custom") {
@@ -136,15 +153,18 @@ $("runBtn").onclick = async () => {
       setStatus("getting the gene from Ensembl");
       ref = await ensemblReference(st.gene_id, st, log);
     }
+    checkStop();
     const n = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1, samples.size));
     log(`Using ${n} parallel worker(s)`);
     pool = new Pool(n, (m) => { log(m); setStatus(m); });
+    activePool = pool;
     prog.classList.remove("hidden"); prog.value = 0;
     const timer = setInterval(() => setStatus(lastMsg), 1000);
     let res;
     try {
       res = await runMap({ samples, st, ref, exec: pool, log: (m) => { log(m); setStatus(m); }, progress: (d, t) => { prog.max = t; prog.value = d; } });
     } finally { clearInterval(timer); }
+    checkStop();
     setStatus("making the plot and results ZIP");
     const out = await finishOutputs(res.files, res.rep, res.gene, $("runPlot"), $("runDl"));
     current = { files: res.files, gene: res.gene };
@@ -155,13 +175,21 @@ $("runBtn").onclick = async () => {
     status.className = "status"; status.innerHTML = `<b>Finished</b> in ${secs} s.`;
     $("runNext").classList.remove("hidden");
   } catch (e) {
-    console.error(e);
-    log("ERROR: " + e.message);
-    status.className = "status error"; status.innerHTML = `<b>ERROR:</b> ${esc(e.message)}`;
+    if (stopRequested) {
+      log("Stopped.");
+      status.className = "status"; status.innerHTML = "<b>Stopped.</b> Nothing was saved. Change the files or settings and click Run again, or Clear to start over.";
+      $("runPlot").innerHTML = ""; $("runDl").innerHTML = "";
+    } else {
+      console.error(e);
+      log("ERROR: " + e.message);
+      status.className = "status error"; status.innerHTML = `<b>ERROR:</b> ${esc(e.message)}`;
+    }
   } finally {
     if (pool) pool.close();
+    activePool = null;
     prog.classList.add("hidden");
-    busy = false; $("runBtn").disabled = false;
+    busy = false; stopRequested = false;
+    $("runBtn").disabled = false; $("clearBtn").disabled = false; $("stopBtn").disabled = true;
   }
 };
 
@@ -205,3 +233,25 @@ $("rfBtn").onclick = async () => {
   }
 };
 
+
+$("stopBtn").onclick = () => {
+  if (!busy || stopRequested) return;
+  stopRequested = true;
+  $("stopBtn").disabled = true;
+  $("runStatus").innerHTML = "<b>Stopping...</b>";
+  if (activePool) activePool.stop();
+};
+
+$("clearBtn").onclick = () => {
+  if (busy) return;
+  if ((fqFiles.length || current) && !confirm("Clear the files, primers and results? Settings are kept.")) return;
+  fqFiles = []; showFq();
+  for (const id of ["geneId", "fwd", "rev"]) $(id).value = "";
+  for (const id of ["customFasta", "customAnn", "fqFiles"]) $(id).value = "";
+  $("runStatus").className = "status muted"; $("runStatus").textContent = "Ready.";
+  for (const id of ["runPlot", "runDl", "rfPlot", "rfDl"]) $(id).innerHTML = "";
+  $("runLog").textContent = ""; $("rfStatus").textContent = "";
+  $("runNext").classList.add("hidden");
+  current = null;
+  resetExplorer();
+};

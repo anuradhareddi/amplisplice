@@ -56,3 +56,6 @@ progress { width: 100%; height: 10px; }
 #fqList { margin-top: 6px; font-size: 12.5px; }
 .status.error { color: #b3261e; }
 .plot svg { display: block; max-width: 100%; height: auto; }
+.runbar { display: flex; gap: 10px; margin-top: 10px; }
+.runbar button.big { margin-top: 0; }
+button.stop:not(:disabled) { background: #b3261e; color: white; border-color: #b3261e; }

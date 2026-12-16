@@ -3,6 +3,16 @@ import * as C from "./core.js";
 const $ = (id) => document.getElementById(id);
 const state = { bams: [], layout: null, runInfo: null };
 export const hooks = { onZip: null };
+export function resetExplorer() {
+  state.bams = []; state.layout = null; state.runInfo = null;
+  $("loaded").textContent = "Nothing loaded yet.";
+  $("scanOut").textContent = "Run an analysis or load a results ZIP to see the exon structures in your reads.";
+  $("scanOut").className = "muted";
+  for (const id of ["pullOut", "alleleOut"]) $(id).innerHTML = "";
+  for (const id of ["isoforms", "pullVariant", "keepAlleles", "alleleVariant"]) $(id).value = "";
+  $("files").value = "";
+  $("alleleReads").innerHTML = '<option value="">all reads</option>';
+}
 $("ver").textContent = "v" + C.VERSION;
 
 const safe = (s) => s.replace(/[^A-Za-z0-9_.-]+/g, "_");

@@ -72,7 +72,11 @@
           <label class="check"><input type="checkbox" id="trim"> Remove primer sequences from reads</label>
         </div>
       </details>
-      <button id="runBtn" class="primary big">Run</button>
+      <div class="runbar">
+        <button id="runBtn" class="primary big">Run</button>
+        <button id="stopBtn" class="big stop" disabled>Stop</button>
+        <button id="clearBtn" class="big" title="Remove the files, primers and results so you can start a new analysis">Clear</button>
+      </div>
     </div>
     <div class="col">
       <div id="runStatus" class="status muted">Ready.</div>
