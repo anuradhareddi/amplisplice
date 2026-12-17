@@ -449,12 +449,82 @@ export function parseVariant(text) {
     if (ref && e - pos + 1 !== ref.length) throw new Error(`"${s}": ${e - pos + 1} positions but ${ref.length} deleted bases. Check the coordinates.`);
     return { type: "DEL", chrom, start: pos, end: e, text: s };
   }
-  if (!ref) return { type: "INS", chrom, pos, len: alt.length, text: s };
+  if (!ref) return { type: "INS", chrom, pos, len: alt.length, bases: alt, text: s };
   if (ref.length > alt.length && ref.startsWith(alt)) return { type: "DEL", chrom, start: pos + alt.length, end: pos + ref.length - 1, text: s };
-  if (alt.length > ref.length && alt.startsWith(ref)) return { type: "INS", chrom, pos: pos + ref.length - 1, len: alt.length - ref.length, text: s };
+  if (alt.length > ref.length && alt.startsWith(ref)) return { type: "INS", chrom, pos: pos + ref.length - 1, len: alt.length - ref.length, bases: alt.slice(ref.length), text: s };
   throw new Error(`"${s}": only SNPs, deletions and insertions can be counted (not ${ref}/${alt}). ${VARIANT_HELP}`);
 }
+function refToQuery(cig, pos, t) {
+  let r = pos, q = 0;
+  for (const [op, ln] of cig) {
+    if ("M=X".includes(op)) { if (t < r + ln) return t >= r ? q + (t - r) : null; r += ln; q += ln; }
+    else if (op === "D" || op === "N") { if (t < r + ln) return t >= r ? (op === "N" ? null : q) : null; r += ln; }
+    else if (op === "I" || op === "S") q += ln;
+  }
+  return null;
+}
+
+function hapDistance(hap, read) {
+  const m = hap.length, n = read.length;
+  let prev = new Int32Array(n + 1);
+  for (let i = 1; i <= m; i++) {
+    const cur = new Int32Array(n + 1);
+    cur[0] = i;
+    const h = hap[i - 1];
+    for (let j = 1; j <= n; j++) {
+      const sub = prev[j - 1] + (h === "N" || h === read[j - 1] ? 0 : 1);
+      cur[j] = Math.min(sub, prev[j] + 1, cur[j - 1] + 1);
+    }
+    prev = cur;
+  }
+  let best = Infinity;
+  for (let j = 0; j <= n; j++) if (prev[j] < best) best = prev[j];
+  return best;
+}
+
+export function refWindow(ref, chrom, a0, b0) {
+  if (!ref) return null;
+  for (const [name, r] of Object.entries(ref.seqs)) {
+    if (!sameChrom(name, chrom)) continue;
+    const s = a0 - r.offset, e = b0 - r.offset;
+    if (s < 0 || e > r.seq.length) return null;
+    return r.seq.slice(s, e);
+  }
+  return null;
+}
+
+function callBySequence(rec, v, opt) {
+  const W = opt.flank ?? 12, M = 4;
+  let a, b, alleles;
+  if (v.type === "SNP") { a = v.pos - 1 - W; b = v.pos + W; }
+  else if (v.type === "DEL") { a = v.start - 1 - W; b = v.end + W; }
+  else { a = v.pos - W; b = v.pos + W; }
+  const refSeq = refWindow(opt.ref, v.chrom, a, b);
+  if (!refSeq) return null;
+  const cig = rec.cigar();
+  const qa = refToQuery(cig, rec.pos, a), qb = refToQuery(cig, rec.pos, b - 1);
+  if (qa === null || qb === null) return "not covered";
+  const n = rec.lSeq;
+  let read = "";
+  for (let i = Math.max(0, qa - M); i < Math.min(n, qb + 1 + M); i++) read += rec.base(i);
+  if (v.type === "SNP") {
+    const k = v.pos - 1 - a;
+    alleles = "ACGT".split("").map((x) => [x, refSeq.slice(0, k) + x + refSeq.slice(k + 1)]);
+  } else if (v.type === "DEL") {
+    alleles = [["REF", refSeq], ["DEL", refSeq.slice(0, W) + refSeq.slice(refSeq.length - W)]];
+  } else {
+    const ins = v.bases || "N".repeat(v.len || 1);
+    alleles = [["REF", refSeq], ["INS", refSeq.slice(0, W) + ins + refSeq.slice(W)]];
+  }
+  const d = alleles.map(([lab, h]) => [lab, hapDistance(h, read)]).sort((x, y) => x[1] - y[1]);
+  return d[1][1] - d[0][1] >= 1 ? d[0][0] : "unclear";
+}
+
 export function callAllele(rec, v, refName, opt = {}) {
+  if (opt.ref && opt.method !== "base" && sameChrom(refName, v.chrom)) {
+    const r = callBySequence(rec, v, opt);
+    if (r !== null) return r;
+  }
   const window = opt.window ?? 5, lenTol = opt.lenTol ?? 1, minBq = opt.minBq ?? 0;
   if (!sameChrom(refName, v.chrom)) return "not covered";
   const cig = rec.cigar();
@@ -654,12 +724,13 @@ export function alleleUsage(bams, layout, variant, opt = {}) {
       const a = callAllele(rec, variant, bam.refs[rec.refID].name, opt);
       c[a] = (c[a] || 0) + 1;
     }
-    const covering = Object.entries(c).filter(([a]) => a !== "not covered" && a !== "low quality").reduce((x, [, n]) => x + n, 0);
+    const skip = (a) => a === "not covered" || a === "low quality" || a === "unclear";
+    const covering = Object.entries(c).filter(([a]) => !skip(a)).reduce((x, [, n]) => x + n, 0);
     for (const [a, n] of Object.entries(c)) {
-      if (a !== "not covered" && a !== "low quality") { alleles.add(a); (counts[a] ||= {})[sample] = n; }
+      if (!skip(a)) { alleles.add(a); (counts[a] ||= {})[sample] = n; }
     }
     for (const [a, n] of Object.entries(c).sort((x, y) => y[1] - x[1])) {
-      const isCov = a !== "not covered" && a !== "low quality";
+      const isCov = !skip(a);
       rows.push({ sample, allele: a, reads: n, pct_of_covering_reads: isCov && covering ? +((100 * n) / covering).toFixed(2) : "", reads_examined: used, covering_reads: covering });
     }
   }

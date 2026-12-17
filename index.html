@@ -140,13 +140,15 @@
 <section class="card tabpage hidden" id="tab-allele">
   <h2>Allele usage at one position</h2>
   <p class="muted">Percentage of reads carrying each allele, per sample, over the reads that cover the position.
-     Reads that do not cover it are counted in the table but left out of the percentages. No statistics are run.</p>
+     Reads that do not cover it, and reads that match neither allele clearly ("unclear"), are counted in the table but left out of the percentages. No statistics are run.</p>
   <div class="row">
     <label>Variant <input id="alleleVariant" placeholder="chr22:38112211:G/A  or  chr22:38112211-38112212:CA/DEL" size="44"></label>
     <label>Reads <select id="alleleReads"><option value="">all reads</option></select></label>
   </div>
   <details><summary>Settings</summary>
     <div class="row">
+      <label>Allele calling
+        <select id="alleleMethod"><option value="seq">by local sequence (recommended for nanopore)</option><option value="base">by the single aligned base</option></select></label>
       <label>Minimum base quality (SNPs) <input id="minBq" type="number" value="0" min="0" max="60"></label>
       <label>Indel position window (bp) <input id="window" type="number" value="5" min="0"></label>
       <label>Indel length tolerance (bp) <input id="lenTol" type="number" value="1" min="0"></label>
@@ -156,9 +158,10 @@
   <div id="alleleOut"></div>
 </section>
 
-<footer class="muted">AmpliSplice. Alignment: minimap2 2.31 (WebAssembly build). Allele calls: SNP = read base at the
-  position (a deletion there is called DEL); DEL = a deletion within the window and length tolerance; INS = an insertion
-  within the window.</footer>
+<footer class="muted">AmpliSplice. Alignment: minimap2 2.31 (WebAssembly build), guided by the annotated splice junctions.
+  Allele calls (default): each read's sequence around the variant is compared with the reference and alternative alleles,
+  and the closer one is called; reads equally close to both are "unclear". The single-base method reads the aligned base
+  (SNP) or looks for a deletion/insertion within the window and length tolerance.</footer>
 <script type="module" src="app.js"></script>
 <script type="module" src="run.js"></script>
 </body>

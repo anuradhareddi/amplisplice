@@ -41,6 +41,24 @@ export function finishReference({ tx, fasta, seqs, refs, source, fastaName }, st
   return { fasta, seqs, refs, transcripts: tx, ref_tid: refTid, chrom: rt.chrom, strand: rt.strand, gene_id: rt.gene_id || "", gene_name: geneName, source };
 }
 
+export function annotationBed12(ref) {
+  const lines = [];
+  for (const t of ref.transcripts.values()) {
+    const off = ref.seqs[t.chrom] ? ref.seqs[t.chrom].offset : 0;
+    const ex = t.exons.map(([s, e]) => [s - 1 - off, e - off]).sort((a, b) => a[0] - b[0]);
+    if (ex.length < 2 || ex[0][0] < 0) continue;
+    const s0 = ex[0][0], e0 = ex[ex.length - 1][1];
+    lines.push([t.chrom, s0, e0, t.tid, 0, t.strand, s0, s0, 0, ex.length,
+      ex.map(([a, b]) => b - a).join(",") + ",", ex.map(([a]) => a - s0).join(",") + ","].join("\t"));
+  }
+  return lines.join("\n") + "\n";
+}
+
+export function referenceFiles(ref) {
+  const fa = Object.entries(ref.seqs).map(([n, r]) => `>${n}\n${r.seq.replace(/(.{60})/g, "$1\n").replace(/\n$/, "")}\n`).join("");
+  return { "reference/reference.fa": fa, "reference/reference.json": JSON.stringify(Object.fromEntries(Object.entries(ref.seqs).map(([n, r]) => [n, r.offset])), null, 2) };
+}
+
 export async function runMap({ samples, st, ref, exec, log, progress = () => {} }) {
   const t0 = Date.now();
   if (!st.fwd_primer || !st.rev_primer) throw new Error("Enter both primer sequences (5'->3').");
@@ -51,7 +69,8 @@ export async function runMap({ samples, st, ref, exec, log, progress = () => {} 
   log(`Reference: ${ref.source}; ${ref.transcripts.size} transcript(s); exon numbers from ${rt.name} (${rt.exons.length} exons, strand ${rt.strand})`);
   log(`${names.length} sample(s): ${names.join(", ")}`);
   const allEx = allExons(ref);
-  const workerRef = { fasta: ref.fasta, seqs: ref.seqs, refs: ref.refs, chrom: ref.chrom };
+  const juncBed = annotationBed12(ref);
+  const workerRef = { fasta: ref.fasta, seqs: ref.seqs, refs: ref.refs, chrom: ref.chrom, juncBed };
   const stPlain = { ...st };
   let done = 0;
   progress(0, names.length);
@@ -81,8 +100,9 @@ export async function runMap({ samples, st, ref, exec, log, progress = () => {} 
   const info = { tool: "AmpliSplice Map", version: VERSION, date: new Date().toISOString().slice(0, 19).replace("T", " "),
     gene, reference: ref.source, reference_transcript: ref.ref_tid, strand: ref.strand, chrom: ref.chrom, samples: names,
     settings: { ...st }, runtime_s: Math.round((Date.now() - t0) / 100) / 10, exon_table: `02_isoform_usage/${gene}_exon_variants.tsv`,
-    aligner: "minimap2 2.31-r1302 (WebAssembly)" };
+    aligner: "minimap2 2.31-r1302 (WebAssembly), -ax splice -s 80 -G 200k --secondary=no --junc-bed <annotated junctions>" };
   files["run_info.json"] = JSON.stringify(info, null, 2);
+  Object.assign(files, referenceFiles(ref));
   const rep = report(files, log);
   return { files, rep, gene };
 }
@@ -98,5 +118,6 @@ export function refilterFiles(files, { min_reads, min_pct, min_samples, max_stru
   if (sample_order) { st.sample_order = sample_order; info.samples = orderSamples(info.samples, sample_order); }
   info.refiltered = new Date().toISOString().slice(0, 19).replace("T", " ");
   files["run_info.json"] = JSON.stringify(info, null, 2);
+  Object.assign(files, referenceFiles(ref));
   return { files, rep: report(files, log), gene };
 }

@@ -1,10 +1,10 @@
 import * as C from "./core.js";
 
 const $ = (id) => document.getElementById(id);
-const state = { bams: [], layout: null, runInfo: null };
+const state = { bams: [], layout: null, runInfo: null, ref: null };
 export const hooks = { onZip: null };
 export function resetExplorer() {
-  state.bams = []; state.layout = null; state.runInfo = null;
+  state.bams = []; state.layout = null; state.runInfo = null; state.ref = null;
   $("loaded").textContent = "Nothing loaded yet.";
   $("scanOut").textContent = "Run an analysis or load a results ZIP to see the exon structures in your reads.";
   $("scanOut").className = "muted";
@@ -69,6 +69,18 @@ export async function loadFiles(fileList, opts = {}) {
         const bams = clean.length ? clean : entries.filter((e) => /\.bam$/i.test(e.name));
         bams.forEach((e) => bamSrc.push({ name: e.name, get: () => e.data() }));
         entries.filter((e) => /_exon_variants\.tsv$/i.test(e.name)).forEach((e) => tsvSrc.push({ name: e.name, get: () => e.data() }));
+        state.ref = null;
+        const rfa = entries.find((e) => /reference\/reference\.fa$/.test(e.name)), rjs = entries.find((e) => /reference\/reference\.json$/.test(e.name));
+        if (rfa && rjs) {
+          const offs = JSON.parse(new TextDecoder().decode(await rjs.data())), seqs = {};
+          let name = null, buf = [];
+          const flush = () => { if (name !== null) seqs[name] = { seq: buf.join("").toUpperCase(), offset: offs[name] || 0 }; };
+          for (const line of new TextDecoder().decode(await rfa.data()).split(/\r?\n/)) {
+            if (line.startsWith(">")) { flush(); name = line.slice(1).trim().split(/\s+/)[0]; buf = []; } else buf.push(line.trim());
+          }
+          flush();
+          state.ref = { seqs };
+        }
         const ri = entries.find((e) => /run_info\.json$/.test(e.name));
         if (ri) state.runInfo = JSON.parse(new TextDecoder().decode(await ri.data()));
       } else if (n.endsWith(".bam")) bamSrc.push({ name: f.name, get: async () => new Uint8Array(await f.arrayBuffer()) });
@@ -221,10 +233,12 @@ $("pull").onclick = async () => {
     const keepAlleles = $("keepAlleles").value.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean);
     out.innerHTML = "<p class='status'>Pulling reads...</p>"; await nextFrame();
     const opt = { mode: $("mode").value, allowShifted: $("shifted").checked, variant, keepAlleles,
-      minBq: +$("minBq").value, window: +$("window").value, lenTol: +$("lenTol").value };
+      minBq: +$("minBq").value, window: +$("window").value, lenTol: +$("lenTol").value, method: $("alleleMethod").value, ref: state.ref };
     const res = C.pullReads(state.bams, state.layout, isos, opt);
     const samples = state.bams.map((b) => b.sample);
     out.innerHTML = "";
+    if (variant) if ($("alleleMethod").value === "seq" && !state.ref) out.insertAdjacentHTML("afterbegin", "<p class='muted'>These results were made before AmpliSplice saved its reference, so alleles were called from the single aligned base. Run the analysis again to use the local-sequence method.</p>");
+
     const isoCounts = {};
     for (const r of res.summary) (isoCounts[r.isoform] ||= {})[r.sample] = r.isoform_reads;
     isoCounts["Other structures"] = res.counts["Other structures"];
@@ -273,7 +287,7 @@ $("pull").onclick = async () => {
         files.push({ name: "filters.txt", data: enc.encode(
           `AmpliSplice Explorer v${C.VERSION}\nisoforms:\n${isos.map((i) => `  ${i.name}: ${i.tokens.join("-")}`).join("\n")}\n` +
           `mode: ${opt.mode}\nallow shifted ends: ${opt.allowShifted}\nvariant: ${variant ? variant.text : "none"}\n` +
-          `keep alleles: ${keepAlleles.join(",") || "all"}\nmin base quality: ${opt.minBq}\nindel window: ${opt.window}\nindel length tolerance: ${opt.lenTol}\n`) });
+          `keep alleles: ${keepAlleles.join(",") || "all"}\nallele calling: ${opt.ref && opt.method !== "base" ? "local sequence" : "single aligned base"}\nmin base quality: ${opt.minBq}\nindel window: ${opt.window}\nindel length tolerance: ${opt.lenTol}\n`) });
         download(C.writeZip(files), "AmpliSplice_Explorer_pulled.zip");
       } catch (e) { alert(e.message); }
       btn.disabled = false; btn.textContent = "Download all (pulled BAM + BAI + read names, tables, plots) as ZIP";
@@ -292,10 +306,12 @@ $("allele").onclick = async () => {
     const iso = isoName ? C.parseIsoforms($("isoforms").value, state.layout).find((i) => i.name === isoName) : null;
     out.innerHTML = "<p class='status'>Counting...</p>"; await nextFrame();
     const opt = { isoform: iso, mode: $("mode").value, allowShifted: $("shifted").checked,
-      minBq: +$("minBq").value, window: +$("window").value, lenTol: +$("lenTol").value };
+      minBq: +$("minBq").value, window: +$("window").value, lenTol: +$("lenTol").value, method: $("alleleMethod").value, ref: state.ref };
     const res = C.alleleUsage(state.bams, state.layout, variant, opt);
     const samples = state.bams.map((b) => b.sample);
     out.innerHTML = "";
+    if ($("alleleMethod").value === "seq" && !state.ref) out.insertAdjacentHTML("afterbegin", "<p class='muted'>These results were made before AmpliSplice saved its reference, so alleles were called from the single aligned base. Run the analysis again to use the local-sequence method.</p>");
+
     const title = `Allele usage at ${variant.text}${iso ? ` (${iso.name} reads)` : ""}`;
     const svg = C.stackedBarSvg({ title, samples, cats: res.cats, counts: res.counts, ylab: "% of covering reads",
       note: "Percent of reads covering the position; reads not covering it are excluded." });

@@ -86,8 +86,8 @@ export async function phase1(job, modules, log = () => {}) {
     recs.push({ refID: refIndex.get(f[2]), pos: pos0, rev: flag & 16 ? 1 : 0, end: end0, raw, info, i: recs.length });
   });
   let mapped = 0;
-  const r2 = runWasi(modules.minimap2, ["minimap2", "-ax", "splice", "-s", "80", "-G", "200k", "--secondary=no", "-t", "1", "-K", "10M", "-o", "/out.sam", "/ref.fa", "/reads.fq"],
-    { "ref.fa": ref.fasta, "reads.fq": reads }, (fd, line) => {
+  const r2 = runWasi(modules.minimap2, ["minimap2", "-ax", "splice", "-s", "80", "-G", "200k", "--secondary=no", "-t", "1", "-K", "10M", ...(ref.juncBed && ref.juncBed.trim() ? ["--junc-bed", "/junc.bed"] : []), "-o", "/out.sam", "/ref.fa", "/reads.fq"],
+    { "ref.fa": ref.fasta, "reads.fq": reads, "junc.bed": new TextEncoder().encode(ref.juncBed || "") }, (fd, line) => {
       const m = /mapped (\d+) sequences/.exec(line);
       if (m) { mapped += +m[1]; log(`${sample}: aligned ${mapped.toLocaleString("en")} of ${nPrimer.toLocaleString("en")} reads`); }
     }, (name, u8) => sam.push(u8));
